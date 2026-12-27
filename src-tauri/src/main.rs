@@ -182,7 +182,7 @@ async fn start_import(app: AppHandle, file_path: String, is_bh: bool) -> Result<
         let ndc = row.get(5).map(|d| d.to_string()).unwrap_or_default();
         let lot = row.get(4).map(|d| d.to_string()).unwrap_or_default();
         let exp_date = format_excel_date(row.get(7).unwrap_or(&Data::Empty));
-        // let pack_date = format_excel_date(row.get(6).unwrap_or(&Data::Empty));
+        let pack_date = format_excel_date(row.get(6).unwrap_or(&Data::Empty));
         let package_id_val = if is_bh { &lot } else { &ndc };
 
         emit_progress(
@@ -219,14 +219,20 @@ async fn start_import(app: AppHandle, file_path: String, is_bh: bool) -> Result<
                 // 3. Scoped inject function targeting ONLY elements inside targetRow
                 const injectField = async (row, selector, val) => {{
                     if (!val || val === "") return;
-                    
                     const el = row.querySelector(selector);
                     if (!el) return;
                     
                     const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-                    nativeInputValueSetter.call(el, val);
                     
-                    // Dispatch multiple events to ensure Sweed's frontend state updates
+                    el.focus();
+                    if (el.value && el.value !== val) {{
+                        nativeInputValueSetter.call(el, "");
+                        el.dispatchEvent(new Event("input", {{ bubbles: true }}));
+                        el.dispatchEvent(new Event("change", {{ bubbles: true }}));
+                        await delay(50);
+                    }};
+
+                    nativeInputValueSetter.call(el, val);
                     el.dispatchEvent(new Event("input", {{ bubbles: true }}));
                     el.dispatchEvent(new Event("change", {{ bubbles: true }}));
                     el.dispatchEvent(new Event("blur", {{ bubbles: true }})); 
@@ -236,6 +242,7 @@ async fn start_import(app: AppHandle, file_path: String, is_bh: bool) -> Result<
                 await injectField(targetRow, "input[name='externalBarcode']", "{package_id_val}");
                 await injectField(targetRow, "input[name='internalTrackCode']", "{ndc}"); 
                 await injectField(targetRow, "input[name='expirationDate']", "{exp_date}");
+                await injectField(targetRow, "input[name='distributorManufactureDate']", "{pack_date}");
 
                 await delay(200);
                 window.__TAURI__.event.emit("row_complete");
