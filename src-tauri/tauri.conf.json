@@ -1,0 +1,50 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Budpack",
+  "version": "1.2.0",
+  "identifier": "com.budpack.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+      "title": "Budpack 1.2.0",
+        "width": 600,
+        "height": 490
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDUxOUQ1REM3OTc5MzYxMDAKUldRQVlaT1h4MTJkVVFTQngwa3VucGxRRmdMUUkwckZQUjBaaGt1VmJLNFpoY05pZyt0bVg1ZVEK",
+      "endpoints": [
+        "https://github.com/ryanorlando92/budpack/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
+
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": true,
+    "targets": "all",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  }
+}
