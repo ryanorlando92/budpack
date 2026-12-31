@@ -1,0 +1,29 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Capability for the main window",
+  "windows": [
+    "main",
+    "sweed"
+  ],
+  "webviews": [
+    "sweed"
+  ],
+  "remote": {
+    "urls": [
+      "https://demo.sweedpos.com/*",
+      "https://*.sweedpos.com/*"
+    ]
+  },
+  
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "opener:default",
+    "dialog:default",
+    "updater:default",
+    "process:default",
+    "store:default",
+    "store:allow-load"
+  ]
+}
