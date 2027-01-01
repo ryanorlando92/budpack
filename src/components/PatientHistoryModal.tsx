@@ -10,7 +10,7 @@ import {
     buildDefaultPdfFilename,
     generatePatientHistoryPdf,
 } from '../history/pdfGenerator';
-import { HISTORY_TIMINGS, SWEED_SELECTORS } from '../history/selectors';
+import { HISTORY_TIMINGS } from '../history/selectors';
 import type { HistoryReportData, ReportMode, UrlCheckResult } from '../history/types';
 
 interface PatientHistoryModalProps {
