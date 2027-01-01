@@ -194,7 +194,7 @@ export default function App() {
                     <h2 style={{ margin: '0 0 8px 0', color: '#fff', fontSize: '24px', fontWeight: '700' }}>
                         Budpack
                     </h2>
-                    <p style={{ margin: 0, color: '#888', fontSize: '14px' }}>Automated Sweed inventory receiving</p>
+                    <p style={{ margin: 0, color: '#888', fontSize: '14px' }}>A SweedPOS Companion</p>
                 </div>
 
                 {/* FILE SELECTION ROW */}
