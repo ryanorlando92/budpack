@@ -224,7 +224,7 @@ export default function PatientHistoryModal({ onClose }: PatientHistoryModalProp
                                     ? 'Browser Window Not Connected'
                                     : 'Locked: Wrong Page Active'}
                         </strong>
-                        <span style={{ fontSize: '11px', color: '#777' }}>Waiting...</span>
+                        <span style={{ fontSize: '11px', color: '#777' }}>Idle</span>
                     </div>
                     {!isUnlocked && (
                         <p style={{ margin: 0, fontSize: '12.5px', color: '#ccc', lineHeight: 1.45 }}>
