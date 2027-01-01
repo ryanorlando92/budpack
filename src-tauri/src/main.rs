@@ -2,16 +2,17 @@
 
 use calamine::{open_workbook, Data, Reader, Xlsx};
 use chrono::{Duration as ChronoDuration, NaiveDate};
-use serde::{Deserialize, Serialize};
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use serde::{Serialize, Deserialize};
 use std::time::Duration;
-use tauri::Listener;
+use std::sync::{Arc, Mutex};
+use std::path::Path;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
+use tauri::Listener;
 use tokio::sync::oneshot;
 // use tokio::sync::mpsc::channel;
-use tokio::time::{sleep, timeout};
+use tokio::time::{timeout, sleep};
+
 
 #[derive(Clone, Serialize)]
 struct ProgressStatus {
@@ -37,13 +38,8 @@ struct FieldUpdate {
 
 #[tauri::command]
 fn scan_empty_fields(file_path: String) -> Result<Vec<MissingField>, String> {
-    let mut excel: Xlsx<_> =
-        open_workbook(&file_path).map_err(|e| format!("Excel Error: {}", e))?;
-    let sheet = excel
-        .sheet_names()
-        .first()
-        .cloned()
-        .ok_or("No sheets found")?;
+    let mut excel: Xlsx<_> = open_workbook(&file_path).map_err(|e| format!("Excel Error: {}", e))?;
+    let sheet = excel.sheet_names().first().cloned().ok_or("No sheets found")?;
     let range = excel.worksheet_range(&sheet).map_err(|e| e.to_string())?;
 
     let mut missing = Vec::new();
@@ -56,15 +52,14 @@ fn scan_empty_fields(file_path: String) -> Result<Vec<MissingField>, String> {
         (5, 6, "NDC"),
         (6, 7, "Packaging Date"),
         (7, 8, "Expiration Date"),
+
     ];
 
     for (i, row) in range.rows().enumerate().skip(1) {
         let row_name = row.get(2).map(|d| d.to_string()).unwrap_or_default(); // Column C
         let metrc = row.get(0).map(|d| d.to_string()).unwrap_or_default();
-
-        if metrc.is_empty() && row_name.is_empty() {
-            break;
-        }
+        
+        if metrc.is_empty() && row_name.is_empty() { break; }
 
         for (cal_idx, umya_idx, col_name) in &cols_to_check {
             let val = row.get(*cal_idx).map(|d| d.to_string()).unwrap_or_default();
@@ -83,28 +78,18 @@ fn scan_empty_fields(file_path: String) -> Result<Vec<MissingField>, String> {
 
 #[tauri::command]
 fn save_empty_fields(file_path: String, updates: Vec<FieldUpdate>) -> Result<(), String> {
-    if updates.is_empty() {
-        return Ok(());
-    }
-
+    if updates.is_empty() { return Ok(()); }
+    
     let path = Path::new(&file_path);
-    let mut book = umya_spreadsheet::reader::xlsx::read(path)
-        .map_err(|e| format!("Failed to read Excel for writing: {}", e))?;
-
+    let mut book = umya_spreadsheet::reader::xlsx::read(path).map_err(|e| format!("Failed to read Excel for writing: {}", e))?;
+    
     let sheet = book.get_sheet_mut(&0).ok_or("Could not get first sheet")?;
 
     for update in updates {
-        sheet
-            .get_cell_mut((update.col_idx, update.row_idx))
-            .set_value(update.value);
+        sheet.get_cell_mut((update.col_idx, update.row_idx)).set_value(update.value);
     }
 
-    umya_spreadsheet::writer::xlsx::write(&book, path).map_err(|e| {
-        format!(
-            "Failed to save Excel file. Make sure it is closed. Error: {}",
-            e
-        )
-    })?;
+    umya_spreadsheet::writer::xlsx::write(&book, path).map_err(|e| format!("Failed to save Excel file. Make sure it is closed. Error: {}", e))?;
     Ok(())
 }
 
@@ -167,7 +152,9 @@ async fn start_import(app: AppHandle, file_path: String, is_bh: bool) -> Result<
     let total_rows = range.get_size().0.saturating_sub(1);
 
     for (i, row) in range.rows().skip(1).enumerate() {
+
         if !sweed_window.is_focused().unwrap_or(true) {
+            
             let (tx, rx) = oneshot::channel();
 
             app.dialog()
@@ -205,8 +192,9 @@ async fn start_import(app: AppHandle, file_path: String, is_bh: bool) -> Result<
             &format!("Processing Row {}...", current_row),
         );
 
+
         // need to find table row with a column that has title containing metrc# then get to elements that are also part of that row
-        let js_payload = format!(
+            let js_payload = format!(
             r#"
             (async function() {{
                 const delay = ms => new Promise(r => setTimeout(r, ms));
@@ -398,6 +386,15 @@ struct ExpandEvalResult {
     clicked: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TabSwitchEvalResult {
+    ok: bool,
+    error: Option<String>,
+    #[allow(dead_code)]
+    url: Option<String>,
+}
+
 #[tauri::command]
 fn get_sweed_url(app: AppHandle) -> Result<String, String> {
     let sweed_window = app
@@ -411,7 +408,8 @@ fn get_sweed_url(app: AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 fn save_pdf_bytes(file_path: String, data: Vec<u8>) -> Result<(), String> {
-    std::fs::write(&file_path, &data).map_err(|e| format!("Failed to save PDF file: {}", e))
+    std::fs::write(&file_path, &data)
+        .map_err(|e| format!("Failed to save PDF file: {}", e))
 }
 
 async fn eval_json_in_sweed<T: serde::de::DeserializeOwned>(
@@ -432,10 +430,7 @@ async fn eval_json_in_sweed<T: serde::de::DeserializeOwned>(
 
     if let Err(e) = sweed_window.eval(&js_body) {
         app.unlisten(event_id);
-        return Err(format!(
-            "Failed to execute script in connected browser window: {}",
-            e
-        ));
+        return Err(format!("Failed to execute script in connected browser window: {}", e));
     }
 
     let raw_payload = match timeout(Duration::from_millis(timeout_ms), rx).await {
@@ -446,9 +441,7 @@ async fn eval_json_in_sweed<T: serde::de::DeserializeOwned>(
         }
         Err(_) => {
             app.unlisten(event_id);
-            return Err(
-                "Timed out waiting for response from the connected browser window.".to_string(),
-            );
+            return Err("Timed out waiting for response from the connected browser window.".to_string());
         }
     };
 
@@ -468,11 +461,174 @@ fn ensure_url_contains(
         .to_string();
     if !current.contains(required_substring) {
         return Err(format!(
-            "Extraction halted: active page navigated away from \"{}\".",
-            required_substring
+            "Extraction halted: expected URL containing \"{}\", but active URL is \"{}\".",
+            required_substring, current
         ));
     }
     Ok(current)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn switch_tab_and_wait(
+    app: &AppHandle,
+    sweed_window: &tauri::WebviewWindow,
+    event_name: &str,
+    button_selector: &str,
+    target_url_substring: &str,
+    ready_selectors: &[&str],
+    settle_wait_ms: u64,
+    timeout_ms: u64,
+    tab_label: &str,
+) -> Result<(), String> {
+    let js_body = format!(
+        "const __eventName = {ev}; const __btnSel = {btn}; const __targetSub = {sub}; const __readySels = {ready}; const __settleMs = {settle}; const __tabLabel = {label};",
+        ev = serde_json::to_string(event_name).unwrap(),
+        btn = serde_json::to_string(button_selector).unwrap(),
+        sub = serde_json::to_string(target_url_substring).unwrap(),
+        ready = serde_json::to_string(ready_selectors).unwrap(),
+        settle = settle_wait_ms,
+        label = serde_json::to_string(tab_label).unwrap(),
+    ) + r#"
+        (async function() {
+            const emit = (payload) => window.__TAURI__.event.emit(__eventName, payload);
+            const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+            try {
+                const btn = document.querySelector(__btnSel);
+                if (!btn) {
+                    emit({
+                        ok: false,
+                        error: __tabLabel + " button not found (selector changed).",
+                        url: window.location.href
+                    });
+                    return;
+                }
+
+                const dispatchPointerMouseClick = (el) => {
+                    if (typeof el.scrollIntoView === "function") {
+                        el.scrollIntoView({ block: "center", inline: "center" });
+                    }
+                    const rect = el.getBoundingClientRect();
+                    const cx = rect.left + rect.width / 2;
+                    const cy = rect.top + rect.height / 2;
+                    const topEl = document.elementFromPoint(cx, cy);
+                    const target = (topEl && el.contains(topEl)) ? topEl : el;
+                    const base = {
+                        bubbles: true,
+                        cancelable: true,
+                        composed: true,
+                        view: window,
+                        clientX: cx,
+                        clientY: cy,
+                        button: 0
+                    };
+                    const hasPointer = typeof PointerEvent === "function";
+
+                    if (hasPointer) {
+                        target.dispatchEvent(new PointerEvent("pointerover", { ...base, buttons: 0, pointerType: "mouse", isPrimary: true }));
+                    }
+                    target.dispatchEvent(new MouseEvent("mouseover", { ...base, buttons: 0 }));
+                    if (hasPointer) {
+                        target.dispatchEvent(new PointerEvent("pointerenter", { ...base, bubbles: false, buttons: 0, pointerType: "mouse", isPrimary: true }));
+                    }
+                    target.dispatchEvent(new MouseEvent("mouseenter", { ...base, bubbles: false, buttons: 0 }));
+                    if (hasPointer) {
+                        target.dispatchEvent(new PointerEvent("pointerdown", { ...base, buttons: 1, pointerType: "mouse", isPrimary: true }));
+                    }
+                    target.dispatchEvent(new MouseEvent("mousedown", { ...base, buttons: 1, detail: 1 }));
+                    if (typeof el.focus === "function") {
+                        el.focus({ preventScroll: true });
+                    }
+                    if (hasPointer) {
+                        target.dispatchEvent(new PointerEvent("pointerup", { ...base, buttons: 0, pointerType: "mouse", isPrimary: true }));
+                    }
+                    target.dispatchEvent(new MouseEvent("mouseup", { ...base, buttons: 0, detail: 1 }));
+                    target.dispatchEvent(new MouseEvent("click", { ...base, buttons: 0, detail: 1 }));
+                };
+
+                const dispatchKeyFallback = (el) => {
+                    if (typeof el.focus === "function") {
+                        el.focus({ preventScroll: true });
+                    }
+                    for (const key of ["Enter", " "]) {
+                        const code = key === " " ? "Space" : "Enter";
+                        el.dispatchEvent(new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true, composed: true }));
+                        el.dispatchEvent(new KeyboardEvent("keyup", { key, code, bubbles: true, cancelable: true, composed: true }));
+                    }
+                };
+
+                const waitForUrl = async (maxMs) => {
+                    const start = Date.now();
+                    while (Date.now() - start < maxMs) {
+                        if (window.location.href.includes(__targetSub)) return true;
+                        await delay(150);
+                    }
+                    return window.location.href.includes(__targetSub);
+                };
+
+                dispatchPointerMouseClick(btn);
+                let switched = await waitForUrl(1000);
+
+                if (!switched) {
+                    dispatchKeyFallback(btn);
+                    switched = await waitForUrl(3000);
+                }
+
+                if (!switched) {
+                    emit({
+                        ok: false,
+                        error: 'Extraction halted: expected URL containing "' + __targetSub + '", but active URL is "' + window.location.href + '" after clicking ' + __tabLabel + ' (pointer/mouse sequence and keyboard fallback did not switch tabs).',
+                        url: window.location.href
+                    });
+                    return;
+                }
+
+                await delay(__settleMs);
+
+                const readyStart = Date.now();
+                while (Date.now() - readyStart < 2500) {
+                    if (__readySels.every((sel) => !!document.querySelector(sel))) {
+                        break;
+                    }
+                    await delay(150);
+                }
+
+                if (!window.location.href.includes(__targetSub)) {
+                    emit({
+                        ok: false,
+                        error: 'Extraction halted: expected URL containing "' + __targetSub + '", but active URL is "' + window.location.href + '".',
+                        url: window.location.href
+                    });
+                    return;
+                }
+
+                emit({ ok: true, url: window.location.href });
+            } catch (err) {
+                emit({
+                    ok: false,
+                    error: "Failed while switching to " + __tabLabel + ": " + String(err),
+                    url: window.location.href
+                });
+            }
+        })();
+    "#;
+
+    let res: TabSwitchEvalResult = eval_json_in_sweed(
+        app,
+        sweed_window,
+        event_name,
+        js_body,
+        timeout_ms,
+    )
+    .await?;
+
+    if !res.ok {
+        return Err(
+            res.error
+                .unwrap_or_else(|| format!("Failed to switch to {}.", tab_label)),
+        );
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -493,39 +649,23 @@ async fn extract_patient_history(
 
     let mut warnings: Vec<String> = Vec::new();
 
-    // 1. Click Info tab button to extract patient demographics
-    let click_info_js = format!(
-        r#"
-        (function() {{
-            const btn = document.querySelector({selector});
-            if (!btn) {{
-                window.__TAURI__.event.emit("history_step_info", {{ ok: false, error: "Patient Info tab button not found (selector changed)." }});
-                return;
-            }}
-            btn.click();
-            window.__TAURI__.event.emit("history_step_info", {{ ok: true }});
-        }})();
-        "#,
-        selector = serde_json::to_string(&selectors.info_tab_button).unwrap()
-    );
-    let info_click: SimpleEvalResult = eval_json_in_sweed(
+    // 1. Switch to Info tab using full pointer/mouse click sequence (+ keyboard fallback) and wait for inputs
+    switch_tab_and_wait(
         &app,
         &sweed_window,
         "history_step_info",
-        click_info_js,
+        &selectors.info_tab_button,
+        &selectors.info_tab_url_substring,
+        &[
+            &selectors.first_name_input,
+            &selectors.last_name_input,
+            &selectors.dob_input,
+        ],
+        selectors.tab_switch_wait_ms,
         selectors.command_timeout_ms,
+        "Patient Info tab",
     )
     .await?;
-    if !info_click.ok {
-        return Err(info_click
-            .error
-            .unwrap_or_else(|| "Failed to open patient Info tab.".to_string()));
-    }
-
-    sleep(Duration::from_millis(selectors.tab_switch_wait_ms)).await;
-
-    // Allow transitional tab=info URL during demographics read
-    ensure_url_contains(&sweed_window, &selectors.info_tab_url_substring)?;
 
     let read_demo_js = format!(
         r#"
@@ -562,42 +702,22 @@ async fn extract_patient_history(
     )
     .await?;
     if !demo_res.ok {
-        return Err(demo_res
-            .error
-            .unwrap_or_else(|| "Failed to read patient demographics.".to_string()));
+        return Err(demo_res.error.unwrap_or_else(|| "Failed to read patient demographics.".to_string()));
     }
 
-    // Return to Purchase History tab
-    let click_history_js = format!(
-        r#"
-        (function() {{
-            const btn = document.querySelector({selector});
-            if (!btn) {{
-                window.__TAURI__.event.emit("history_step_back", {{ ok: false, error: "Purchase History tab button not found." }});
-                return;
-            }}
-            btn.click();
-            window.__TAURI__.event.emit("history_step_back", {{ ok: true }});
-        }})();
-        "#,
-        selector = serde_json::to_string(&selectors.purchase_history_tab_button).unwrap()
-    );
-    let back_click: SimpleEvalResult = eval_json_in_sweed(
+    // Return to Purchase History tab using full pointer/mouse click sequence (+ keyboard fallback)
+    switch_tab_and_wait(
         &app,
         &sweed_window,
         "history_step_back",
-        click_history_js,
+        &selectors.purchase_history_tab_button,
+        &selectors.purchase_history_url_substring,
+        &[&selectors.data_table],
+        selectors.tab_switch_wait_ms,
         selectors.command_timeout_ms,
+        "Purchase History tab",
     )
     .await?;
-    if !back_click.ok {
-        return Err(back_click
-            .error
-            .unwrap_or_else(|| "Failed to return to Purchase History tab.".to_string()));
-    }
-
-    sleep(Duration::from_millis(selectors.tab_switch_wait_ms)).await;
-    ensure_url_contains(&sweed_window, &selectors.purchase_history_url_substring)?;
 
     // 2. Scrape paginated table rows in reverse chronological order
     let aliases_json = serde_json::json!({
@@ -625,6 +745,7 @@ async fn extract_patient_history(
         // If Complete History mode is requested, expand the header toggle if currently collapsed
         // (guards against both initial collapsed state and grids that reset expansion on pagination)
         if expand_complete {
+
             let expand_js = format!(
                 r#"
                 (function() {{
@@ -654,10 +775,8 @@ async fn extract_patient_history(
                 table_sel = serde_json::to_string(&selectors.data_table).unwrap(),
                 expand_sel = serde_json::to_string(&selectors.header_expand_action).unwrap(),
                 svg_sel = serde_json::to_string(&selectors.expand_icon_svg).unwrap(),
-                expanded_class =
-                    serde_json::to_string(&selectors.expand_icon_expanded_class).unwrap(),
-                expanded_name =
-                    serde_json::to_string(&selectors.expand_icon_expanded_name).unwrap(),
+                expanded_class = serde_json::to_string(&selectors.expand_icon_expanded_class).unwrap(),
+                expanded_name = serde_json::to_string(&selectors.expand_icon_expanded_name).unwrap(),
             );
             let expand_res: ExpandEvalResult = eval_json_in_sweed(
                 &app,
@@ -668,9 +787,7 @@ async fn extract_patient_history(
             )
             .await?;
             if !expand_res.ok {
-                return Err(expand_res
-                    .error
-                    .unwrap_or_else(|| "Failed to expand complete history rows.".to_string()));
+                return Err(expand_res.error.unwrap_or_else(|| "Failed to expand complete history rows.".to_string()));
             }
             if expand_res.clicked.unwrap_or(false) {
                 sleep(Duration::from_millis(selectors.expand_wait_ms)).await;
@@ -816,20 +933,12 @@ async fn extract_patient_history(
         .await?;
 
         if !page_res.ok {
-            return Err(page_res
-                .error
-                .unwrap_or_else(|| "Failed to read purchase history table.".to_string()));
+            return Err(page_res.error.unwrap_or_else(|| "Failed to read purchase history table.".to_string()));
         }
 
         let current_pages_text = page_res.pages_text.unwrap_or_default();
-        if pages_scraped > 0
-            && !current_pages_text.is_empty()
-            && current_pages_text == prev_pages_text
-        {
-            warnings.push(
-                "Pagination did not advance after clicking Next; stopped reading additional pages."
-                    .to_string(),
-            );
+        if pages_scraped > 0 && !current_pages_text.is_empty() && current_pages_text == prev_pages_text {
+            warnings.push("Pagination did not advance after clicking Next; stopped reading additional pages.".to_string());
             break;
         }
         prev_pages_text = current_pages_text;
@@ -894,7 +1003,6 @@ async fn extract_patient_history(
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
