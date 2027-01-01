@@ -272,6 +272,592 @@ async fn start_import(app: AppHandle, file_path: String, is_bh: bool) -> Result<
     Ok(())
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ColumnAliases {
+    date: Vec<String>,
+    transaction: Vec<String>,
+    store: Vec<String>,
+    product: Vec<String>,
+    qty: Vec<String>,
+    taxes: Vec<String>,
+    subtotal_discount: Vec<String>,
+    grand_total_discount: Vec<String>,
+    promo_discount: Vec<String>,
+    total_due: Vec<String>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistorySelectorsConfig {
+    purchase_history_url_substring: String,
+    info_tab_url_substring: String,
+    info_tab_button: String,
+    purchase_history_tab_button: String,
+    first_name_input: String,
+    last_name_input: String,
+    dob_input: String,
+    data_table: String,
+    header_row: String,
+    header_cell: String,
+    body_rows: String,
+    body_cell: String,
+    header_expand_action: String,
+    expand_icon_expanded_class: String,
+    expand_icon_svg: String,
+    expand_icon_expanded_name: String,
+    pagination_toolbar: String,
+    pagination_pages_text: String,
+    next_page_button: String,
+    disabled_icon_class: String,
+    column_aliases: ColumnAliases,
+    expand_wait_ms: u64,
+    tab_switch_wait_ms: u64,
+    pagination_wait_ms: u64,
+    command_timeout_ms: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PatientDemographicsPayload {
+    first_name: String,
+    last_name: String,
+    date_of_birth: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawScrapedRowPayload {
+    date: String,
+    transaction: String,
+    store: String,
+    product: String,
+    qty: String,
+    taxes: String,
+    subtotal_discount: String,
+    grand_total_discount: String,
+    promo_discount: String,
+    total_due: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RawHistoryPayload {
+    patient: PatientDemographicsPayload,
+    rows: Vec<RawScrapedRowPayload>,
+    pages_scraped: usize,
+    reached_end_early: bool,
+    warnings: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageScrapeResult {
+    ok: bool,
+    error: Option<String>,
+    rows: Option<Vec<RawScrapedRowPayload>>,
+    pages_text: Option<String>,
+    has_next_page: Option<bool>,
+    reached_end_early: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SimpleEvalResult {
+    ok: bool,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DemographicsEvalResult {
+    ok: bool,
+    error: Option<String>,
+    first_name: Option<String>,
+    last_name: Option<String>,
+    date_of_birth: Option<String>,
+}
+
+#[tauri::command]
+fn get_sweed_url(app: AppHandle) -> Result<String, String> {
+    let sweed_window = app
+        .get_webview_window("sweed")
+        .ok_or("No connected browser window found. Please restart the app.")?;
+    let url = sweed_window
+        .url()
+        .map_err(|e| format!("Failed to read active browser URL: {}", e))?;
+    Ok(url.to_string())
+}
+
+#[tauri::command]
+fn save_pdf_bytes(file_path: String, data: Vec<u8>) -> Result<(), String> {
+    std::fs::write(&file_path, &data)
+        .map_err(|e| format!("Failed to save PDF file: {}", e))
+}
+
+async fn eval_json_in_sweed<T: serde::de::DeserializeOwned>(
+    app: &AppHandle,
+    sweed_window: &tauri::WebviewWindow,
+    event_name: &str,
+    js_body: String,
+    timeout_ms: u64,
+) -> Result<T, String> {
+    let (tx, rx) = oneshot::channel::<String>();
+    let tx_mutex = Arc::new(Mutex::new(Some(tx)));
+
+    let event_id = app.listen_any(event_name, move |event| {
+        if let Some(sender) = tx_mutex.lock().unwrap().take() {
+            let _ = sender.send(event.payload().to_string());
+        }
+    });
+
+    if let Err(e) = sweed_window.eval(&js_body) {
+        app.unlisten(event_id);
+        return Err(format!("Failed to execute script in connected browser window: {}", e));
+    }
+
+    let raw_payload = match timeout(Duration::from_millis(timeout_ms), rx).await {
+        Ok(Ok(payload)) => payload,
+        Ok(Err(_)) => {
+            app.unlisten(event_id);
+            return Err("Browser communication channel closed unexpectedly.".to_string());
+        }
+        Err(_) => {
+            app.unlisten(event_id);
+            return Err("Timed out waiting for response from the connected browser window.".to_string());
+        }
+    };
+
+    app.unlisten(event_id);
+
+    serde_json::from_str::<T>(&raw_payload)
+        .map_err(|e| format!("Failed to parse browser response payload: {}", e))
+}
+
+fn ensure_url_contains(
+    sweed_window: &tauri::WebviewWindow,
+    required_substring: &str,
+) -> Result<String, String> {
+    let current = sweed_window
+        .url()
+        .map_err(|_| "Browser window disconnected.".to_string())?
+        .to_string();
+    if !current.contains(required_substring) {
+        return Err(format!(
+            "Extraction halted: active page navigated away from \"{}\".",
+            required_substring
+        ));
+    }
+    Ok(current)
+}
+
+#[tauri::command]
+async fn extract_patient_history(
+    app: AppHandle,
+    start_date: String,
+    end_date: String,
+    expand_complete: bool,
+    selectors: HistorySelectorsConfig,
+) -> Result<RawHistoryPayload, String> {
+    let _ = end_date; // End date filtering is applied strictly in TypeScript parser
+    let sweed_window = app
+        .get_webview_window("sweed")
+        .ok_or("No connected browser window found. Please restart the app.")?;
+
+    // Strict gatekeeping before beginning extraction
+    ensure_url_contains(&sweed_window, &selectors.purchase_history_url_substring)?;
+
+    let mut warnings: Vec<String> = Vec::new();
+
+    // 1. Click Info tab button to extract patient demographics
+    let click_info_js = format!(
+        r#"
+        (function() {{
+            const btn = document.querySelector({selector});
+            if (!btn) {{
+                window.__TAURI__.event.emit("history_step_info", {{ ok: false, error: "Patient Info tab button not found (selector changed)." }});
+                return;
+            }}
+            btn.click();
+            window.__TAURI__.event.emit("history_step_info", {{ ok: true }});
+        }})();
+        "#,
+        selector = serde_json::to_string(&selectors.info_tab_button).unwrap()
+    );
+    let info_click: SimpleEvalResult = eval_json_in_sweed(
+        &app,
+        &sweed_window,
+        "history_step_info",
+        click_info_js,
+        selectors.command_timeout_ms,
+    )
+    .await?;
+    if !info_click.ok {
+        return Err(info_click.error.unwrap_or_else(|| "Failed to open patient Info tab.".to_string()));
+    }
+
+    sleep(Duration::from_millis(selectors.tab_switch_wait_ms)).await;
+
+    // Allow transitional tab=info URL during demographics read
+    ensure_url_contains(&sweed_window, &selectors.info_tab_url_substring)?;
+
+    let read_demo_js = format!(
+        r#"
+        (function() {{
+            const firstEl = document.querySelector({first_sel});
+            const lastEl = document.querySelector({last_sel});
+            const dobEl = document.querySelector({dob_sel});
+            if (!firstEl || !lastEl || !dobEl) {{
+                window.__TAURI__.event.emit("history_demographics", {{
+                    ok: false,
+                    error: "One or more patient demographic inputs (first name, last name, DOB) were not found on the Info tab."
+                }});
+                return;
+            }}
+            window.__TAURI__.event.emit("history_demographics", {{
+                ok: true,
+                firstName: (firstEl.value || "").trim(),
+                lastName: (lastEl.value || "").trim(),
+                dateOfBirth: (dobEl.value || "").trim()
+            }});
+        }})();
+        "#,
+        first_sel = serde_json::to_string(&selectors.first_name_input).unwrap(),
+        last_sel = serde_json::to_string(&selectors.last_name_input).unwrap(),
+        dob_sel = serde_json::to_string(&selectors.dob_input).unwrap(),
+    );
+
+    let demo_res: DemographicsEvalResult = eval_json_in_sweed(
+        &app,
+        &sweed_window,
+        "history_demographics",
+        read_demo_js,
+        selectors.command_timeout_ms,
+    )
+    .await?;
+    if !demo_res.ok {
+        return Err(demo_res.error.unwrap_or_else(|| "Failed to read patient demographics.".to_string()));
+    }
+
+    // Return to Purchase History tab
+    let click_history_js = format!(
+        r#"
+        (function() {{
+            const btn = document.querySelector({selector});
+            if (!btn) {{
+                window.__TAURI__.event.emit("history_step_back", {{ ok: false, error: "Purchase History tab button not found." }});
+                return;
+            }}
+            btn.click();
+            window.__TAURI__.event.emit("history_step_back", {{ ok: true }});
+        }})();
+        "#,
+        selector = serde_json::to_string(&selectors.purchase_history_tab_button).unwrap()
+    );
+    let back_click: SimpleEvalResult = eval_json_in_sweed(
+        &app,
+        &sweed_window,
+        "history_step_back",
+        click_history_js,
+        selectors.command_timeout_ms,
+    )
+    .await?;
+    if !back_click.ok {
+        return Err(back_click.error.unwrap_or_else(|| "Failed to return to Purchase History tab.".to_string()));
+    }
+
+    sleep(Duration::from_millis(selectors.tab_switch_wait_ms)).await;
+    ensure_url_contains(&sweed_window, &selectors.purchase_history_url_substring)?;
+
+    // 2. Scrape paginated table rows in reverse chronological order
+    let aliases_json = serde_json::json!({
+        "date": selectors.column_aliases.date,
+        "transaction": selectors.column_aliases.transaction,
+        "store": selectors.column_aliases.store,
+        "product": selectors.column_aliases.product,
+        "qty": selectors.column_aliases.qty,
+        "taxes": selectors.column_aliases.taxes,
+        "subtotalDiscount": selectors.column_aliases.subtotal_discount,
+        "grandTotalDiscount": selectors.column_aliases.grand_total_discount,
+        "promoDiscount": selectors.column_aliases.promo_discount,
+        "totalDue": selectors.column_aliases.total_due,
+    });
+
+    let mut all_rows: Vec<RawScrapedRowPayload> = Vec::new();
+    let mut pages_scraped: usize = 0;
+    let mut reached_end_early = false;
+    let mut prev_pages_text = String::new();
+    let max_pages = 50usize;
+
+    loop {
+        ensure_url_contains(&sweed_window, &selectors.purchase_history_url_substring)?;
+
+        // If Complete History mode is requested, expand the header toggle if currently collapsed
+        // (guards against both initial collapsed state and grids that reset expansion on pagination)
+        if expand_complete {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct ExpandEvalResult {
+                ok: bool,
+                error: Option<String>,
+                clicked: Option<bool>,
+            }
+
+            let expand_js = format!(
+                r#"
+                (function() {{
+                    const table = document.querySelector({table_sel});
+                    if (!table) {{
+                        window.__TAURI__.event.emit("history_expand", {{ ok: false, error: "Purchase History data table not found inside <form>." }});
+                        return;
+                    }}
+                    const expandBtn = table.querySelector({expand_sel});
+                    if (!expandBtn) {{
+                        window.__TAURI__.event.emit("history_expand", {{ ok: false, error: "Header expand toggle (rac-grid__expand-action) not found." }});
+                        return;
+                    }}
+                    const svg = expandBtn.querySelector({svg_sel});
+                    const iconName = svg ? (svg.getAttribute("data-icon") || "") : "";
+                    const alreadyExpanded =
+                        expandBtn.classList.contains({expanded_class}) ||
+                        iconName === {expanded_name};
+                    if (!alreadyExpanded) {{
+                        expandBtn.click();
+                        window.__TAURI__.event.emit("history_expand", {{ ok: true, clicked: true }});
+                        return;
+                    }}
+                    window.__TAURI__.event.emit("history_expand", {{ ok: true, clicked: false }});
+                }})();
+                "#,
+                table_sel = serde_json::to_string(&selectors.data_table).unwrap(),
+                expand_sel = serde_json::to_string(&selectors.header_expand_action).unwrap(),
+                svg_sel = serde_json::to_string(&selectors.expand_icon_svg).unwrap(),
+                expanded_class = serde_json::to_string(&selectors.expand_icon_expanded_class).unwrap(),
+                expanded_name = serde_json::to_string(&selectors.expand_icon_expanded_name).unwrap(),
+            );
+            let expand_res: ExpandEvalResult = eval_json_in_sweed(
+                &app,
+                &sweed_window,
+                "history_expand",
+                expand_js,
+                selectors.command_timeout_ms,
+            )
+            .await?;
+            if !expand_res.ok {
+                return Err(expand_res.error.unwrap_or_else(|| "Failed to expand complete history rows.".to_string()));
+            }
+            if expand_res.clicked.unwrap_or(false) {
+                sleep(Duration::from_millis(selectors.expand_wait_ms)).await;
+            }
+        }
+
+        let scrape_js = format!(
+            r#"
+            (function() {{
+                const table = document.querySelector({table_sel});
+                if (!table) {{
+                    window.__TAURI__.event.emit("history_page", {{ ok: false, error: "Purchase History data table not found inside <form>." }});
+                    return;
+                }}
+                const headerRow = table.querySelector({header_row_sel});
+                if (!headerRow) {{
+                    window.__TAURI__.event.emit("history_page", {{ ok: false, error: "Table header row not found." }});
+                    return;
+                }}
+                const normalize = (s) => (s || "").replace(/\s+/g, " ").trim().toLowerCase();
+                const headers = Array.from(headerRow.querySelectorAll({header_cell_sel})).map((th) => normalize(th.innerText || th.textContent));
+                const aliases = {aliases};
+                const findIdx = (list) => {{
+                    for (let i = 0; i < headers.length; i++) {{
+                        for (const candidate of list) {{
+                            if (headers[i] === candidate || headers[i].includes(candidate)) return i;
+                        }}
+                    }}
+                    return -1;
+                }};
+
+                const idx = {{
+                    date: findIdx(aliases.date),
+                    transaction: findIdx(aliases.transaction),
+                    store: findIdx(aliases.store),
+                    product: findIdx(aliases.product),
+                    qty: findIdx(aliases.qty),
+                    taxes: findIdx(aliases.taxes),
+                    subtotalDiscount: findIdx(aliases.subtotalDiscount),
+                    grandTotalDiscount: findIdx(aliases.grandTotalDiscount),
+                    promoDiscount: findIdx(aliases.promoDiscount),
+                    totalDue: findIdx(aliases.totalDue),
+                }};
+
+                const requiredKeys = ["date", "transaction", "store", "qty", "taxes", "subtotalDiscount", "grandTotalDiscount", "promoDiscount", "totalDue"];
+                const missing = requiredKeys.filter((k) => idx[k] < 0);
+                if (missing.length > 0) {{
+                    window.__TAURI__.event.emit("history_page", {{
+                        ok: false,
+                        error: "Missing expected table column(s): " + missing.join(", ")
+                    }});
+                    return;
+                }}
+
+                const cellText = (cells, i) => {{
+                    if (i < 0 || i >= cells.length) return "";
+                    const td = cells[i];
+                    return (td.innerText || td.textContent || "").replace(/\s+/g, " ").trim();
+                }};
+
+                const parseToIso = (raw) => {{
+                    const m = (raw || "").trim().match(/^(\d{{1,2}})[-/](\d{{1,2}})[-/](\d{{4})\b/);
+                    if (!m) return null;
+                    return m[3] + "-" + m[1].padStart(2, "0") + "-" + m[2].padStart(2, "0");
+                }};
+
+                const startIso = {start_iso};
+                const trs = Array.from(table.querySelectorAll({body_rows_sel}));
+                const rows = [];
+                let reachedOlder = false;
+                let collectingOlderChildren = false;
+
+                for (const tr of trs) {{
+                    const cells = Array.from(tr.querySelectorAll({body_cell_sel}));
+                    if (cells.length === 0) continue;
+
+                    const date = cellText(cells, idx.date);
+                    const transaction = cellText(cells, idx.transaction);
+                    const store = cellText(cells, idx.store);
+                    const isParent = date !== "" || transaction !== "" || store !== "";
+
+                    if (isParent) {{
+                        const iso = parseToIso(date);
+                        if (iso && iso < startIso) {{
+                            reachedOlder = true;
+                            collectingOlderChildren = true;
+                            break;
+                        }}
+                        collectingOlderChildren = false;
+                    }} else if (collectingOlderChildren) {{
+                        continue;
+                    }}
+
+                    rows.push({{
+                        date,
+                        transaction,
+                        store,
+                        product: cellText(cells, idx.product),
+                        qty: cellText(cells, idx.qty),
+                        taxes: cellText(cells, idx.taxes),
+                        subtotalDiscount: cellText(cells, idx.subtotalDiscount),
+                        grandTotalDiscount: cellText(cells, idx.grandTotalDiscount),
+                        promoDiscount: cellText(cells, idx.promoDiscount),
+                        totalDue: cellText(cells, idx.totalDue),
+                    }});
+                }}
+
+                const toolbar = document.querySelector({toolbar_sel});
+                const pagesEl = toolbar ? toolbar.querySelector({pages_sel}) : null;
+                const pagesText = pagesEl ? (pagesEl.textContent || "").trim() : "";
+                const nextBtn = document.querySelector({next_sel});
+                const hasNextPage = !!(nextBtn && !nextBtn.classList.contains({disabled_class}));
+
+                window.__TAURI__.event.emit("history_page", {{
+                    ok: true,
+                    rows,
+                    pagesText,
+                    hasNextPage,
+                    reachedEndEarly: reachedOlder
+                }});
+            }})();
+            "#,
+            table_sel = serde_json::to_string(&selectors.data_table).unwrap(),
+            header_row_sel = serde_json::to_string(&selectors.header_row).unwrap(),
+            header_cell_sel = serde_json::to_string(&selectors.header_cell).unwrap(),
+            aliases = aliases_json.to_string(),
+            start_iso = serde_json::to_string(&start_date).unwrap(),
+            body_rows_sel = serde_json::to_string(&selectors.body_rows).unwrap(),
+            body_cell_sel = serde_json::to_string(&selectors.body_cell).unwrap(),
+            toolbar_sel = serde_json::to_string(&selectors.pagination_toolbar).unwrap(),
+            pages_sel = serde_json::to_string(&selectors.pagination_pages_text).unwrap(),
+            next_sel = serde_json::to_string(&selectors.next_page_button).unwrap(),
+            disabled_class = serde_json::to_string(&selectors.disabled_icon_class).unwrap(),
+        );
+
+        let page_res: PageScrapeResult = eval_json_in_sweed(
+            &app,
+            &sweed_window,
+            "history_page",
+            scrape_js,
+            selectors.command_timeout_ms,
+        )
+        .await?;
+
+        if !page_res.ok {
+            return Err(page_res.error.unwrap_or_else(|| "Failed to read purchase history table.".to_string()));
+        }
+
+        let current_pages_text = page_res.pages_text.unwrap_or_default();
+        if pages_scraped > 0 && !current_pages_text.is_empty() && current_pages_text == prev_pages_text {
+            warnings.push("Pagination did not advance after clicking Next; stopped reading additional pages.".to_string());
+            break;
+        }
+        prev_pages_text = current_pages_text;
+
+        if let Some(rows) = page_res.rows {
+            all_rows.extend(rows);
+        }
+        pages_scraped += 1;
+
+        if page_res.reached_end_early.unwrap_or(false) {
+            reached_end_early = true;
+            break;
+        }
+
+        if !page_res.has_next_page.unwrap_or(false) || pages_scraped >= max_pages {
+            break;
+        }
+
+        // Click next page button and wait for table update
+        let click_next_js = format!(
+            r#"
+            (function() {{
+                const nextBtn = document.querySelector({next_sel});
+                if (!nextBtn || nextBtn.classList.contains({disabled_class})) {{
+                    window.__TAURI__.event.emit("history_next", {{ ok: false, error: "Next page button unavailable." }});
+                    return;
+                }}
+                nextBtn.click();
+                window.__TAURI__.event.emit("history_next", {{ ok: true }});
+            }})();
+            "#,
+            next_sel = serde_json::to_string(&selectors.next_page_button).unwrap(),
+            disabled_class = serde_json::to_string(&selectors.disabled_icon_class).unwrap(),
+        );
+        let next_res: SimpleEvalResult = eval_json_in_sweed(
+            &app,
+            &sweed_window,
+            "history_next",
+            click_next_js,
+            selectors.command_timeout_ms,
+        )
+        .await?;
+        if !next_res.ok {
+            break;
+        }
+
+        sleep(Duration::from_millis(selectors.pagination_wait_ms)).await;
+    }
+
+    Ok(RawHistoryPayload {
+        patient: PatientDemographicsPayload {
+            first_name: demo_res.first_name.unwrap_or_default(),
+            last_name: demo_res.last_name.unwrap_or_default(),
+            date_of_birth: demo_res.date_of_birth.unwrap_or_default(),
+        },
+        rows: all_rows,
+        pages_scraped,
+        reached_end_early,
+        warnings,
+    })
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::new().build())
@@ -304,7 +890,14 @@ fn main() {
             .build()?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![start_import, scan_empty_fields, save_empty_fields])
+        .invoke_handler(tauri::generate_handler![
+            start_import,
+            scan_empty_fields,
+            save_empty_fields,
+            get_sweed_url,
+            save_pdf_bytes,
+            extract_patient_history
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
