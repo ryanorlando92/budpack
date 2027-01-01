@@ -340,7 +340,7 @@ export default function PatientHistoryModal({ onClose }: PatientHistoryModalProp
                                             De-identified purchase history
                                         </div>
                                         <div style={{ fontSize: '12px', color: '#888', marginTop: '2px' }}>
-                                            Purchase report without product names, just transaction numbers, quantities & totals.
+                                            No product names, just transaction numbers, quantities & totals.
                                         </div>
                                     </div>
                                 </label>
@@ -437,7 +437,7 @@ export default function PatientHistoryModal({ onClose }: PatientHistoryModalProp
                                         letterSpacing: '0.04em',
                                     }}
                                 >
-                                    Extracted Totals (Parent Summary Rows)
+                                    Extracted Totals
                                 </div>
                                 <div
                                     style={{
