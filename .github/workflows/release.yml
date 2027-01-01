@@ -47,6 +47,6 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: 'Release ${{ github.ref_name }}'
-          releaseBody: 'Automated build assets for version ${{ github.ref_name }}'
+          releaseBody: '${{ github.event.head_commit.message }}'
           releaseDraft: false
           prerelease: false

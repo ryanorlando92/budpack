@@ -224,12 +224,12 @@ export default function PatientHistoryModal({ onClose }: PatientHistoryModalProp
                                     ? 'Browser Window Not Connected'
                                     : 'Locked: Wrong Page Active'}
                         </strong>
-                        <span style={{ fontSize: '11px', color: '#777' }}>Polling every 2s</span>
+                        <span style={{ fontSize: '11px', color: '#777' }}>Waiting...</span>
                     </div>
                     {!isUnlocked && (
                         <p style={{ margin: 0, fontSize: '12.5px', color: '#ccc', lineHeight: 1.45 }}>
                             {urlState.error ||
-                                `Please navigate to the patient's Purchase History tab (URL containing "${SWEED_SELECTORS.PURCHASE_HISTORY_URL_SUBSTRING}") to unlock report controls.`}
+                                `Please navigate to the patient's Purchase History tab to unlock report controls.`}
                         </p>
                     )}
                 </div>
@@ -340,7 +340,7 @@ export default function PatientHistoryModal({ onClose }: PatientHistoryModalProp
                                             De-identified purchase history
                                         </div>
                                         <div style={{ fontSize: '12px', color: '#888', marginTop: '2px' }}>
-                                            Purchase dates, transaction #, store, quantity, tax paid, combined discounts, total due, and totals.
+                                            Purchase report without product names, just transaction numbers, quantities & totals.
                                         </div>
                                     </div>
                                 </label>
@@ -371,7 +371,7 @@ export default function PatientHistoryModal({ onClose }: PatientHistoryModalProp
                                             Complete History
                                         </div>
                                         <div style={{ fontSize: '12px', color: '#888', marginTop: '2px' }}>
-                                            Expands every transaction for line-item product names, quantities, taxes, combined discounts, and parent-only totals.
+                                            Full history with product names for every line item.
                                         </div>
                                     </div>
                                 </label>

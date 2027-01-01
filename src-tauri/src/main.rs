@@ -1031,7 +1031,7 @@ fn main() {
                         .unwrap(),
                 ),
             )
-            .title("Budpack - Receive Inventory")
+            .title("Budpack - Browser Window")
             .inner_size(1100.0, 850.0)
             .maximized(true)
             .build()?;

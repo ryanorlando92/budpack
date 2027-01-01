@@ -18,7 +18,7 @@ export async function checkSweedHistoryUrl(): Promise<UrlCheckResult> {
             isValid,
             error: isValid
                 ? undefined
-                : `Navigate to the patient's Purchase History tab (URL must contain "${SWEED_SELECTORS.PURCHASE_HISTORY_URL_SUBSTRING}").`,
+                : `Navigate to the patient's Purchase History tab.`,
         };
     } catch (err: unknown) {
         return {
