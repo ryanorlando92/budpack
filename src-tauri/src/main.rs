@@ -386,6 +386,15 @@ struct ExpandEvalResult {
     clicked: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TabSwitchEvalResult {
+    ok: bool,
+    error: Option<String>,
+    #[allow(dead_code)]
+    url: Option<String>,
+}
+
 #[tauri::command]
 fn get_sweed_url(app: AppHandle) -> Result<String, String> {
     let sweed_window = app
@@ -452,11 +461,174 @@ fn ensure_url_contains(
         .to_string();
     if !current.contains(required_substring) {
         return Err(format!(
-            "Extraction halted: active page navigated away from \"{}\".",
-            required_substring
+            "Extraction halted: expected URL containing \"{}\", but active URL is \"{}\".",
+            required_substring, current
         ));
     }
     Ok(current)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn switch_tab_and_wait(
+    app: &AppHandle,
+    sweed_window: &tauri::WebviewWindow,
+    event_name: &str,
+    button_selector: &str,
+    target_url_substring: &str,
+    ready_selectors: &[&str],
+    settle_wait_ms: u64,
+    timeout_ms: u64,
+    tab_label: &str,
+) -> Result<(), String> {
+    let js_body = format!(
+        "const __eventName = {ev}; const __btnSel = {btn}; const __targetSub = {sub}; const __readySels = {ready}; const __settleMs = {settle}; const __tabLabel = {label};",
+        ev = serde_json::to_string(event_name).unwrap(),
+        btn = serde_json::to_string(button_selector).unwrap(),
+        sub = serde_json::to_string(target_url_substring).unwrap(),
+        ready = serde_json::to_string(ready_selectors).unwrap(),
+        settle = settle_wait_ms,
+        label = serde_json::to_string(tab_label).unwrap(),
+    ) + r#"
+        (async function() {
+            const emit = (payload) => window.__TAURI__.event.emit(__eventName, payload);
+            const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+            try {
+                const btn = document.querySelector(__btnSel);
+                if (!btn) {
+                    emit({
+                        ok: false,
+                        error: __tabLabel + " button not found (selector changed).",
+                        url: window.location.href
+                    });
+                    return;
+                }
+
+                const dispatchPointerMouseClick = (el) => {
+                    if (typeof el.scrollIntoView === "function") {
+                        el.scrollIntoView({ block: "center", inline: "center" });
+                    }
+                    const rect = el.getBoundingClientRect();
+                    const cx = rect.left + rect.width / 2;
+                    const cy = rect.top + rect.height / 2;
+                    const topEl = document.elementFromPoint(cx, cy);
+                    const target = (topEl && el.contains(topEl)) ? topEl : el;
+                    const base = {
+                        bubbles: true,
+                        cancelable: true,
+                        composed: true,
+                        view: window,
+                        clientX: cx,
+                        clientY: cy,
+                        button: 0
+                    };
+                    const hasPointer = typeof PointerEvent === "function";
+
+                    if (hasPointer) {
+                        target.dispatchEvent(new PointerEvent("pointerover", { ...base, buttons: 0, pointerType: "mouse", isPrimary: true }));
+                    }
+                    target.dispatchEvent(new MouseEvent("mouseover", { ...base, buttons: 0 }));
+                    if (hasPointer) {
+                        target.dispatchEvent(new PointerEvent("pointerenter", { ...base, bubbles: false, buttons: 0, pointerType: "mouse", isPrimary: true }));
+                    }
+                    target.dispatchEvent(new MouseEvent("mouseenter", { ...base, bubbles: false, buttons: 0 }));
+                    if (hasPointer) {
+                        target.dispatchEvent(new PointerEvent("pointerdown", { ...base, buttons: 1, pointerType: "mouse", isPrimary: true }));
+                    }
+                    target.dispatchEvent(new MouseEvent("mousedown", { ...base, buttons: 1, detail: 1 }));
+                    if (typeof el.focus === "function") {
+                        el.focus({ preventScroll: true });
+                    }
+                    if (hasPointer) {
+                        target.dispatchEvent(new PointerEvent("pointerup", { ...base, buttons: 0, pointerType: "mouse", isPrimary: true }));
+                    }
+                    target.dispatchEvent(new MouseEvent("mouseup", { ...base, buttons: 0, detail: 1 }));
+                    target.dispatchEvent(new MouseEvent("click", { ...base, buttons: 0, detail: 1 }));
+                };
+
+                const dispatchKeyFallback = (el) => {
+                    if (typeof el.focus === "function") {
+                        el.focus({ preventScroll: true });
+                    }
+                    for (const key of ["Enter", " "]) {
+                        const code = key === " " ? "Space" : "Enter";
+                        el.dispatchEvent(new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true, composed: true }));
+                        el.dispatchEvent(new KeyboardEvent("keyup", { key, code, bubbles: true, cancelable: true, composed: true }));
+                    }
+                };
+
+                const waitForUrl = async (maxMs) => {
+                    const start = Date.now();
+                    while (Date.now() - start < maxMs) {
+                        if (window.location.href.includes(__targetSub)) return true;
+                        await delay(150);
+                    }
+                    return window.location.href.includes(__targetSub);
+                };
+
+                dispatchPointerMouseClick(btn);
+                let switched = await waitForUrl(1000);
+
+                if (!switched) {
+                    dispatchKeyFallback(btn);
+                    switched = await waitForUrl(3000);
+                }
+
+                if (!switched) {
+                    emit({
+                        ok: false,
+                        error: 'Extraction halted: expected URL containing "' + __targetSub + '", but active URL is "' + window.location.href + '" after clicking ' + __tabLabel + ' (pointer/mouse sequence and keyboard fallback did not switch tabs).',
+                        url: window.location.href
+                    });
+                    return;
+                }
+
+                await delay(__settleMs);
+
+                const readyStart = Date.now();
+                while (Date.now() - readyStart < 2500) {
+                    if (__readySels.every((sel) => !!document.querySelector(sel))) {
+                        break;
+                    }
+                    await delay(150);
+                }
+
+                if (!window.location.href.includes(__targetSub)) {
+                    emit({
+                        ok: false,
+                        error: 'Extraction halted: expected URL containing "' + __targetSub + '", but active URL is "' + window.location.href + '".',
+                        url: window.location.href
+                    });
+                    return;
+                }
+
+                emit({ ok: true, url: window.location.href });
+            } catch (err) {
+                emit({
+                    ok: false,
+                    error: "Failed while switching to " + __tabLabel + ": " + String(err),
+                    url: window.location.href
+                });
+            }
+        })();
+    "#;
+
+    let res: TabSwitchEvalResult = eval_json_in_sweed(
+        app,
+        sweed_window,
+        event_name,
+        js_body,
+        timeout_ms,
+    )
+    .await?;
+
+    if !res.ok {
+        return Err(
+            res.error
+                .unwrap_or_else(|| format!("Failed to switch to {}.", tab_label)),
+        );
+    }
+
+    Ok(())
 }
 
 #[tauri::command]
@@ -477,37 +649,23 @@ async fn extract_patient_history(
 
     let mut warnings: Vec<String> = Vec::new();
 
-    // 1. Click Info tab button to extract patient demographics
-    let click_info_js = format!(
-        r#"
-        (function() {{
-            const btn = document.querySelector({selector});
-            if (!btn) {{
-                window.__TAURI__.event.emit("history_step_info", {{ ok: false, error: "Patient Info tab button not found (selector changed)." }});
-                return;
-            }}
-            btn.click();
-            window.__TAURI__.event.emit("history_step_info", {{ ok: true }});
-        }})();
-        "#,
-        selector = serde_json::to_string(&selectors.info_tab_button).unwrap()
-    );
-    let info_click: SimpleEvalResult = eval_json_in_sweed(
+    // 1. Switch to Info tab using full pointer/mouse click sequence (+ keyboard fallback) and wait for inputs
+    switch_tab_and_wait(
         &app,
         &sweed_window,
         "history_step_info",
-        click_info_js,
+        &selectors.info_tab_button,
+        &selectors.info_tab_url_substring,
+        &[
+            &selectors.first_name_input,
+            &selectors.last_name_input,
+            &selectors.dob_input,
+        ],
+        selectors.tab_switch_wait_ms,
         selectors.command_timeout_ms,
+        "Patient Info tab",
     )
     .await?;
-    if !info_click.ok {
-        return Err(info_click.error.unwrap_or_else(|| "Failed to open patient Info tab.".to_string()));
-    }
-
-    sleep(Duration::from_millis(selectors.tab_switch_wait_ms)).await;
-
-    // Allow transitional tab=info URL during demographics read
-    ensure_url_contains(&sweed_window, &selectors.info_tab_url_substring)?;
 
     let read_demo_js = format!(
         r#"
@@ -547,35 +705,19 @@ async fn extract_patient_history(
         return Err(demo_res.error.unwrap_or_else(|| "Failed to read patient demographics.".to_string()));
     }
 
-    // Return to Purchase History tab
-    let click_history_js = format!(
-        r#"
-        (function() {{
-            const btn = document.querySelector({selector});
-            if (!btn) {{
-                window.__TAURI__.event.emit("history_step_back", {{ ok: false, error: "Purchase History tab button not found." }});
-                return;
-            }}
-            btn.click();
-            window.__TAURI__.event.emit("history_step_back", {{ ok: true }});
-        }})();
-        "#,
-        selector = serde_json::to_string(&selectors.purchase_history_tab_button).unwrap()
-    );
-    let back_click: SimpleEvalResult = eval_json_in_sweed(
+    // Return to Purchase History tab using full pointer/mouse click sequence (+ keyboard fallback)
+    switch_tab_and_wait(
         &app,
         &sweed_window,
         "history_step_back",
-        click_history_js,
+        &selectors.purchase_history_tab_button,
+        &selectors.purchase_history_url_substring,
+        &[&selectors.data_table],
+        selectors.tab_switch_wait_ms,
         selectors.command_timeout_ms,
+        "Purchase History tab",
     )
     .await?;
-    if !back_click.ok {
-        return Err(back_click.error.unwrap_or_else(|| "Failed to return to Purchase History tab.".to_string()));
-    }
-
-    sleep(Duration::from_millis(selectors.tab_switch_wait_ms)).await;
-    ensure_url_contains(&sweed_window, &selectors.purchase_history_url_substring)?;
 
     // 2. Scrape paginated table rows in reverse chronological order
     let aliases_json = serde_json::json!({
