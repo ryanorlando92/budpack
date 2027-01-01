@@ -441,7 +441,10 @@ async fn eval_json_in_sweed<T: serde::de::DeserializeOwned>(
         }
         Err(_) => {
             app.unlisten(event_id);
-            return Err("Timed out waiting for response from the connected browser window.".to_string());
+            return Err(format!(
+                "Timed out waiting for response from the connected browser window during step \"{}\".",
+                event_name
+            ));
         }
     };
 
@@ -480,16 +483,9 @@ async fn switch_tab_and_wait(
     timeout_ms: u64,
     tab_label: &str,
 ) -> Result<(), String> {
-    let js_body = format!(
-        "const __eventName = {ev}; const __btnSel = {btn}; const __targetSub = {sub}; const __readySels = {ready}; const __settleMs = {settle}; const __tabLabel = {label};",
-        ev = serde_json::to_string(event_name).unwrap(),
-        btn = serde_json::to_string(button_selector).unwrap(),
-        sub = serde_json::to_string(target_url_substring).unwrap(),
-        ready = serde_json::to_string(ready_selectors).unwrap(),
-        settle = settle_wait_ms,
-        label = serde_json::to_string(tab_label).unwrap(),
-    ) + r#"
-        (async function() {
+    let js_body = String::from(
+        r#"
+        (async function(__eventName, __btnSel, __targetSub, __readySels, __settleMs, __tabLabel) {
             const emit = (payload) => window.__TAURI__.event.emit(__eventName, payload);
             const delay = (ms) => new Promise((r) => setTimeout(r, ms));
             try {
@@ -609,8 +605,16 @@ async fn switch_tab_and_wait(
                     url: window.location.href
                 });
             }
-        })();
-    "#;
+        })"#
+    ) + &format!(
+        "({ev}, {btn}, {sub}, {ready}, {settle}, {label});",
+        ev = serde_json::to_string(event_name).unwrap(),
+        btn = serde_json::to_string(button_selector).unwrap(),
+        sub = serde_json::to_string(target_url_substring).unwrap(),
+        ready = serde_json::to_string(ready_selectors).unwrap(),
+        settle = settle_wait_ms,
+        label = serde_json::to_string(tab_label).unwrap(),
+    );
 
     let res: TabSwitchEvalResult = eval_json_in_sweed(
         app,
