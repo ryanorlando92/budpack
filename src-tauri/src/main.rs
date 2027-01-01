@@ -2,17 +2,16 @@
 
 use calamine::{open_workbook, Data, Reader, Xlsx};
 use chrono::{Duration as ChronoDuration, NaiveDate};
-use serde::{Serialize, Deserialize};
-use std::time::Duration;
-use std::sync::{Arc, Mutex};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::Listener;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
-use tauri::Listener;
 use tokio::sync::oneshot;
 // use tokio::sync::mpsc::channel;
-use tokio::time::{timeout, sleep};
-
+use tokio::time::{sleep, timeout};
 
 #[derive(Clone, Serialize)]
 struct ProgressStatus {
@@ -38,8 +37,13 @@ struct FieldUpdate {
 
 #[tauri::command]
 fn scan_empty_fields(file_path: String) -> Result<Vec<MissingField>, String> {
-    let mut excel: Xlsx<_> = open_workbook(&file_path).map_err(|e| format!("Excel Error: {}", e))?;
-    let sheet = excel.sheet_names().first().cloned().ok_or("No sheets found")?;
+    let mut excel: Xlsx<_> =
+        open_workbook(&file_path).map_err(|e| format!("Excel Error: {}", e))?;
+    let sheet = excel
+        .sheet_names()
+        .first()
+        .cloned()
+        .ok_or("No sheets found")?;
     let range = excel.worksheet_range(&sheet).map_err(|e| e.to_string())?;
 
     let mut missing = Vec::new();
@@ -52,14 +56,15 @@ fn scan_empty_fields(file_path: String) -> Result<Vec<MissingField>, String> {
         (5, 6, "NDC"),
         (6, 7, "Packaging Date"),
         (7, 8, "Expiration Date"),
-
     ];
 
     for (i, row) in range.rows().enumerate().skip(1) {
         let row_name = row.get(2).map(|d| d.to_string()).unwrap_or_default(); // Column C
         let metrc = row.get(0).map(|d| d.to_string()).unwrap_or_default();
-        
-        if metrc.is_empty() && row_name.is_empty() { break; }
+
+        if metrc.is_empty() && row_name.is_empty() {
+            break;
+        }
 
         for (cal_idx, umya_idx, col_name) in &cols_to_check {
             let val = row.get(*cal_idx).map(|d| d.to_string()).unwrap_or_default();
@@ -78,18 +83,28 @@ fn scan_empty_fields(file_path: String) -> Result<Vec<MissingField>, String> {
 
 #[tauri::command]
 fn save_empty_fields(file_path: String, updates: Vec<FieldUpdate>) -> Result<(), String> {
-    if updates.is_empty() { return Ok(()); }
-    
+    if updates.is_empty() {
+        return Ok(());
+    }
+
     let path = Path::new(&file_path);
-    let mut book = umya_spreadsheet::reader::xlsx::read(path).map_err(|e| format!("Failed to read Excel for writing: {}", e))?;
-    
+    let mut book = umya_spreadsheet::reader::xlsx::read(path)
+        .map_err(|e| format!("Failed to read Excel for writing: {}", e))?;
+
     let sheet = book.get_sheet_mut(&0).ok_or("Could not get first sheet")?;
 
     for update in updates {
-        sheet.get_cell_mut((update.col_idx, update.row_idx)).set_value(update.value);
+        sheet
+            .get_cell_mut((update.col_idx, update.row_idx))
+            .set_value(update.value);
     }
 
-    umya_spreadsheet::writer::xlsx::write(&book, path).map_err(|e| format!("Failed to save Excel file. Make sure it is closed. Error: {}", e))?;
+    umya_spreadsheet::writer::xlsx::write(&book, path).map_err(|e| {
+        format!(
+            "Failed to save Excel file. Make sure it is closed. Error: {}",
+            e
+        )
+    })?;
     Ok(())
 }
 
@@ -152,9 +167,7 @@ async fn start_import(app: AppHandle, file_path: String, is_bh: bool) -> Result<
     let total_rows = range.get_size().0.saturating_sub(1);
 
     for (i, row) in range.rows().skip(1).enumerate() {
-
         if !sweed_window.is_focused().unwrap_or(true) {
-            
             let (tx, rx) = oneshot::channel();
 
             app.dialog()
@@ -192,9 +205,8 @@ async fn start_import(app: AppHandle, file_path: String, is_bh: bool) -> Result<
             &format!("Processing Row {}...", current_row),
         );
 
-
         // need to find table row with a column that has title containing metrc# then get to elements that are also part of that row
-            let js_payload = format!(
+        let js_payload = format!(
             r#"
             (async function() {{
                 const delay = ms => new Promise(r => setTimeout(r, ms));
@@ -399,8 +411,7 @@ fn get_sweed_url(app: AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 fn save_pdf_bytes(file_path: String, data: Vec<u8>) -> Result<(), String> {
-    std::fs::write(&file_path, &data)
-        .map_err(|e| format!("Failed to save PDF file: {}", e))
+    std::fs::write(&file_path, &data).map_err(|e| format!("Failed to save PDF file: {}", e))
 }
 
 async fn eval_json_in_sweed<T: serde::de::DeserializeOwned>(
@@ -421,7 +432,10 @@ async fn eval_json_in_sweed<T: serde::de::DeserializeOwned>(
 
     if let Err(e) = sweed_window.eval(&js_body) {
         app.unlisten(event_id);
-        return Err(format!("Failed to execute script in connected browser window: {}", e));
+        return Err(format!(
+            "Failed to execute script in connected browser window: {}",
+            e
+        ));
     }
 
     let raw_payload = match timeout(Duration::from_millis(timeout_ms), rx).await {
@@ -432,7 +446,9 @@ async fn eval_json_in_sweed<T: serde::de::DeserializeOwned>(
         }
         Err(_) => {
             app.unlisten(event_id);
-            return Err("Timed out waiting for response from the connected browser window.".to_string());
+            return Err(
+                "Timed out waiting for response from the connected browser window.".to_string(),
+            );
         }
     };
 
@@ -501,7 +517,9 @@ async fn extract_patient_history(
     )
     .await?;
     if !info_click.ok {
-        return Err(info_click.error.unwrap_or_else(|| "Failed to open patient Info tab.".to_string()));
+        return Err(info_click
+            .error
+            .unwrap_or_else(|| "Failed to open patient Info tab.".to_string()));
     }
 
     sleep(Duration::from_millis(selectors.tab_switch_wait_ms)).await;
@@ -544,7 +562,9 @@ async fn extract_patient_history(
     )
     .await?;
     if !demo_res.ok {
-        return Err(demo_res.error.unwrap_or_else(|| "Failed to read patient demographics.".to_string()));
+        return Err(demo_res
+            .error
+            .unwrap_or_else(|| "Failed to read patient demographics.".to_string()));
     }
 
     // Return to Purchase History tab
@@ -571,7 +591,9 @@ async fn extract_patient_history(
     )
     .await?;
     if !back_click.ok {
-        return Err(back_click.error.unwrap_or_else(|| "Failed to return to Purchase History tab.".to_string()));
+        return Err(back_click
+            .error
+            .unwrap_or_else(|| "Failed to return to Purchase History tab.".to_string()));
     }
 
     sleep(Duration::from_millis(selectors.tab_switch_wait_ms)).await;
@@ -603,7 +625,6 @@ async fn extract_patient_history(
         // If Complete History mode is requested, expand the header toggle if currently collapsed
         // (guards against both initial collapsed state and grids that reset expansion on pagination)
         if expand_complete {
-
             let expand_js = format!(
                 r#"
                 (function() {{
@@ -633,8 +654,10 @@ async fn extract_patient_history(
                 table_sel = serde_json::to_string(&selectors.data_table).unwrap(),
                 expand_sel = serde_json::to_string(&selectors.header_expand_action).unwrap(),
                 svg_sel = serde_json::to_string(&selectors.expand_icon_svg).unwrap(),
-                expanded_class = serde_json::to_string(&selectors.expand_icon_expanded_class).unwrap(),
-                expanded_name = serde_json::to_string(&selectors.expand_icon_expanded_name).unwrap(),
+                expanded_class =
+                    serde_json::to_string(&selectors.expand_icon_expanded_class).unwrap(),
+                expanded_name =
+                    serde_json::to_string(&selectors.expand_icon_expanded_name).unwrap(),
             );
             let expand_res: ExpandEvalResult = eval_json_in_sweed(
                 &app,
@@ -645,7 +668,9 @@ async fn extract_patient_history(
             )
             .await?;
             if !expand_res.ok {
-                return Err(expand_res.error.unwrap_or_else(|| "Failed to expand complete history rows.".to_string()));
+                return Err(expand_res
+                    .error
+                    .unwrap_or_else(|| "Failed to expand complete history rows.".to_string()));
             }
             if expand_res.clicked.unwrap_or(false) {
                 sleep(Duration::from_millis(selectors.expand_wait_ms)).await;
@@ -791,12 +816,20 @@ async fn extract_patient_history(
         .await?;
 
         if !page_res.ok {
-            return Err(page_res.error.unwrap_or_else(|| "Failed to read purchase history table.".to_string()));
+            return Err(page_res
+                .error
+                .unwrap_or_else(|| "Failed to read purchase history table.".to_string()));
         }
 
         let current_pages_text = page_res.pages_text.unwrap_or_default();
-        if pages_scraped > 0 && !current_pages_text.is_empty() && current_pages_text == prev_pages_text {
-            warnings.push("Pagination did not advance after clicking Next; stopped reading additional pages.".to_string());
+        if pages_scraped > 0
+            && !current_pages_text.is_empty()
+            && current_pages_text == prev_pages_text
+        {
+            warnings.push(
+                "Pagination did not advance after clicking Next; stopped reading additional pages."
+                    .to_string(),
+            );
             break;
         }
         prev_pages_text = current_pages_text;
@@ -861,6 +894,7 @@ async fn extract_patient_history(
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
